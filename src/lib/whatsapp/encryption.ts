@@ -26,19 +26,76 @@ import crypto from 'crypto'
  *   `src/app/api/whatsapp/send/route.ts`.
  */
 
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY!
 // 12 bytes is the NIST-recommended IV length for GCM — keeps the
 // counter block well below 2^32 and matches the default web-crypto
 // behaviour, so any future port is straightforward.
 const GCM_IV_LENGTH = 12
 const CBC_IV_LENGTH = 16
 const AUTH_TAG_LENGTH = 16
+const KEY_BYTE_LENGTH = 32
+const HEX_KEY_RE = /^[0-9a-fA-F]{64}$/
+
+export interface EncryptionKeyDiagnostics {
+  exists: boolean
+  length: number
+  passesHexValidation: boolean
+  decodesTo32Bytes: boolean
+}
+
+/**
+ * Inspects `ENCRYPTION_KEY` without ever returning or logging the secret.
+ */
+export function inspectEncryptionKey(
+  raw: string | undefined,
+): EncryptionKeyDiagnostics {
+  const exists = raw !== undefined
+  const length = typeof raw === 'string' ? raw.length : 0
+  const passesHexValidation = typeof raw === 'string' && HEX_KEY_RE.test(raw)
+  const decodesTo32Bytes =
+    passesHexValidation && Buffer.from(raw, 'hex').length === KEY_BYTE_LENGTH
+
+  return {
+    exists,
+    length,
+    passesHexValidation,
+    decodesTo32Bytes,
+  }
+}
+
+let hasLoggedValidDiagnostics = false
+
+/**
+ * Reads and validates `process.env.ENCRYPTION_KEY` at call time rather than
+ * freezing it at module load, logging only safe structural diagnostics.
+ */
+function getEncryptionKeyBuffer(): Buffer {
+  const raw = process.env.ENCRYPTION_KEY
+  const diagnostics = inspectEncryptionKey(raw)
+
+  if (
+    !diagnostics.exists ||
+    !diagnostics.passesHexValidation ||
+    !diagnostics.decodesTo32Bytes
+  ) {
+    console.error('[encryption] ENCRYPTION_KEY validation failed', diagnostics)
+    throw new Error(
+      'Invalid ENCRYPTION_KEY: expected a 64-character hexadecimal string (32 bytes)',
+    )
+  }
+
+  if (!hasLoggedValidDiagnostics && !process.env.VITEST) {
+    hasLoggedValidDiagnostics = true
+    console.info('[encryption] ENCRYPTION_KEY diagnostics', diagnostics)
+  }
+
+  return Buffer.from(raw!, 'hex')
+}
 
 export function encrypt(text: string): string {
   const iv = crypto.randomBytes(GCM_IV_LENGTH)
   const cipher = crypto.createCipheriv(
     'aes-256-gcm',
-    Buffer.from(ENCRYPTION_KEY, 'hex'),
+    getEncryptionKeyBuffer(),
     iv,
   )
   let encrypted = cipher.update(text, 'utf8', 'hex')
@@ -67,7 +124,7 @@ export function decrypt(encryptedText: string): string {
     }
     const decipher = crypto.createDecipheriv(
       'aes-256-gcm',
-      Buffer.from(ENCRYPTION_KEY, 'hex'),
+      getEncryptionKeyBuffer(),
       iv,
     )
     decipher.setAuthTag(authTag)
@@ -87,7 +144,7 @@ export function decrypt(encryptedText: string): string {
     }
     const decipher = crypto.createDecipheriv(
       'aes-256-cbc',
-      Buffer.from(ENCRYPTION_KEY, 'hex'),
+      getEncryptionKeyBuffer(),
       iv,
     )
     let decrypted = decipher.update(ctHex, 'hex', 'utf8')

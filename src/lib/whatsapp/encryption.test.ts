@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { decrypt, encrypt, isLegacyFormat } from "./encryption";
+import { describe, expect, it, vi } from "vitest";
+import {
+  decrypt,
+  encrypt,
+  inspectEncryptionKey,
+  isLegacyFormat,
+} from "./encryption";
 
 const KEY_HEX = process.env.ENCRYPTION_KEY!;
 
@@ -120,6 +125,78 @@ describe("encryption", () => {
 
     it("throws on a four-part blob", () => {
       expect(() => decrypt("aa:bb:cc:dd")).toThrow(/unrecognised format/);
+    });
+  });
+
+  describe("ENCRYPTION_KEY validation and safe diagnostics", () => {
+    it("accepts a valid 64-character hex string and decodes to 32 bytes", () => {
+      expect(inspectEncryptionKey("a".repeat(64))).toEqual({
+        exists: true,
+        length: 64,
+        passesHexValidation: true,
+        decodesTo32Bytes: true,
+      });
+    });
+
+    it("reports missing, wrong-length, and non-hex keys safely", () => {
+      expect(inspectEncryptionKey(undefined)).toEqual({
+        exists: false,
+        length: 0,
+        passesHexValidation: false,
+        decodesTo32Bytes: false,
+      });
+      expect(inspectEncryptionKey("abcd")).toEqual({
+        exists: true,
+        length: 4,
+        passesHexValidation: false,
+        decodesTo32Bytes: false,
+      });
+      expect(inspectEncryptionKey(`"${"a".repeat(64)}"`)).toEqual({
+        exists: true,
+        length: 66,
+        passesHexValidation: false,
+        decodesTo32Bytes: false,
+      });
+      expect(inspectEncryptionKey("z".repeat(64))).toEqual({
+        exists: true,
+        length: 64,
+        passesHexValidation: false,
+        decodesTo32Bytes: false,
+      });
+    });
+
+    it("reads process.env.ENCRYPTION_KEY dynamically at runtime", () => {
+      const original = process.env.ENCRYPTION_KEY;
+      const altKey = "b".repeat(64);
+      try {
+        process.env.ENCRYPTION_KEY = altKey;
+        const ct = encrypt("runtime-check");
+        expect(decrypt(ct)).toBe("runtime-check");
+      } finally {
+        process.env.ENCRYPTION_KEY = original;
+      }
+    });
+
+    it("logs only safe diagnostics and never exposes the key when invalid", () => {
+      const original = process.env.ENCRYPTION_KEY;
+      const badSecret = "not-a-valid-secret-value-12345";
+      const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        process.env.ENCRYPTION_KEY = badSecret;
+        expect(() => encrypt("token")).toThrow(/Invalid ENCRYPTION_KEY/);
+        expect(spy).toHaveBeenCalledTimes(1);
+        const logged = spy.mock.calls[0];
+        expect(logged[1]).toEqual({
+          exists: true,
+          length: badSecret.length,
+          passesHexValidation: false,
+          decodesTo32Bytes: false,
+        });
+        expect(JSON.stringify(logged)).not.toContain(badSecret);
+      } finally {
+        spy.mockRestore();
+        process.env.ENCRYPTION_KEY = original;
+      }
     });
   });
 });
